@@ -1,0 +1,14 @@
+serviceAccount:
+  create: false
+  name: fleetint
+  automountToken: false
+enroll:
+  enabled: false
+otelGateway:
+  enabled: false
+enableFaultInjection: false
+listenAddress: 127.0.0.1:15133
+env:
+  DCGM_URL: nvidia-dcgm.nvidia-gpu-operator.svc:5555
+  DCGM_URLS: ""
+  FLEETINT_ATTESTATION_ENABLED: "false"

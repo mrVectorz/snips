@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleetint-from-uwm
+  namespace: gpu-fleet-agent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-intelligence-agent
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+          podSelector:
+            matchLabels:
+              prometheus: user-workload
+      ports:
+        - {protocol: TCP, port: 15134}

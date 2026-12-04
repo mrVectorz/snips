@@ -1,0 +1,151 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nvsentinel-observe
+resources:
+- chart.yaml
+patches:
+- target:
+    kind: DaemonSet
+    name: gpu\-health\-monitor\-dcgm\-3\.x
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/gpu-health-monitor@sha256:bb6c757d1ba90b38257bfdb3e97bc7edeb58bd5c4c13340705d3d3eea16e4156
+    - op: add
+      path: /spec/template/spec/serviceAccountName
+      value: gpu-health-monitor
+    - op: add
+      path: /spec/template/spec/securityContext
+      value:
+        seLinuxOptions:
+          type: spc_t
+          level: s0
+    - op: add
+      path: /spec/template/spec/nodeSelector/nvidia.com~1gpu.present
+      value: 'true'
+- target:
+    kind: DaemonSet
+    name: gpu\-health\-monitor\-dcgm\-4\.x
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/gpu-health-monitor@sha256:7cc1d8d0dc7f14131b26cf5db99abedbda0eb34fc2c73fae31120244667a4115
+    - op: add
+      path: /spec/template/spec/serviceAccountName
+      value: gpu-health-monitor
+    - op: add
+      path: /spec/template/spec/securityContext
+      value:
+        seLinuxOptions:
+          type: spc_t
+          level: s0
+    - op: add
+      path: /spec/template/spec/nodeSelector/nvidia.com~1gpu.present
+      value: 'true'
+- target:
+    kind: DaemonSet
+    name: syslog\-health\-monitor\-regular
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/syslog-health-monitor@sha256:bcb34b0d6cce11d5244cc91b718cc0d515ff5814a262569aaf298a80940aa127
+    - op: add
+      path: /spec/template/spec/serviceAccountName
+      value: syslog-health-monitor
+    - op: add
+      path: /spec/template/spec/securityContext/seLinuxOptions
+      value:
+        type: spc_t
+        level: s0
+    - op: add
+      path: /spec/template/spec/containers/0/securityContext
+      value:
+        runAsUser: 0
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+          - ALL
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --state-file
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: /var/run/syslog_health_monitor/state.json
+    - op: add
+      path: /spec/template/spec/nodeSelector/nvidia.com~1gpu.present
+      value: 'true'
+- target:
+    kind: DaemonSet
+    name: syslog\-health\-monitor\-kata
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/syslog-health-monitor@sha256:bcb34b0d6cce11d5244cc91b718cc0d515ff5814a262569aaf298a80940aa127
+    - op: add
+      path: /spec/template/spec/serviceAccountName
+      value: syslog-health-monitor
+    - op: add
+      path: /spec/template/spec/securityContext/seLinuxOptions
+      value:
+        type: spc_t
+        level: s0
+    - op: add
+      path: /spec/template/spec/containers/0/securityContext
+      value:
+        runAsUser: 0
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+          - ALL
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --state-file
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: /var/run/syslog_health_monitor/state.json
+    - op: add
+      path: /spec/template/spec/nodeSelector/nvidia.com~1gpu.present
+      value: 'true'
+- target:
+    kind: Deployment
+    name: labeler
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/labeler@sha256:f09ec7079c1ef292ce30e3653d7a1e44663944513471774d884af1b2a5a0136f
+- target:
+    kind: DaemonSet
+    name: metadata\-collector
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/metadata-collector@sha256:0702841cba0024750aac746f7677623ecfc9d4bbdd2baa69cd38e838fa626690
+- target:
+    kind: DaemonSet
+    name: platform\-connectors
+  patch: |
+    - op: replace
+      path: /spec/template/spec/containers/0/image
+      value: ghcr.io/nvidia/nvsentinel/platform-connectors@sha256:f5a8a685f258941eeead965de75a53eb530f4c103066ef25d99a492d90c0788b
+- target:
+    kind: ClusterRole
+    name: platform-connectors
+  patch: |
+    - op: test
+      path: /rules/3/resources
+      value:
+      - pods/eviction
+    - op: test
+      path: /rules/2/resources
+      value:
+      - events
+    - op: test
+      path: /rules/1/resources
+      value:
+      - nodes/status
+    - op: remove
+      path: /rules/3
+    - op: remove
+      path: /rules/2
+    - op: remove
+      path: /rules/1

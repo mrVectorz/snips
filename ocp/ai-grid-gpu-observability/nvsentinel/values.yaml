@@ -1,0 +1,85 @@
+# GPU and syslog/XID observations only; all action controllers disabled.
+# STORE_ONLY does not create an event database when all stores are disabled.
+global:
+  image:
+    tag: v1.32.0
+  nodeSelector:
+    kubernetes.io/arch: arm64
+  systemNodeSelector:
+    kubernetes.io/arch: arm64
+  dcgm:
+    mode: operator-service
+    enabled: true
+    service:
+      endpoint: nvidia-dcgm.nvidia-gpu-operator.svc
+      port: 5555
+  seLinuxOptions:
+    type: spc_t
+    level: s0
+  gpuHealthMonitor:
+    enabled: true
+  syslogHealthMonitor:
+    enabled: true
+  labeler:
+    enabled: true
+  metadataCollector:
+    enabled: true
+  healthEventsAnalyzer:
+    enabled: false
+  faultQuarantine:
+    enabled: false
+  nodeDrainer:
+    enabled: false
+  faultRemediation:
+    enabled: false
+  janitor:
+    enabled: false
+  lifecycleManager:
+    enabled: false
+  janitorProvider:
+    enabled: false
+  cspHealthMonitor:
+    enabled: false
+  inclusterFileServer:
+    enabled: false
+  mongodbStore:
+    enabled: false
+  kubernetesObjectMonitor:
+    enabled: false
+  nvcreCertificationMonitor:
+    enabled: false
+  eventExporter:
+    enabled: false
+  preflight:
+    enabled: false
+  k8sdatastoreCrds:
+    enabled: false
+  slurmDrainMonitor:
+    enabled: false
+  nicHealthMonitor:
+    enabled: false
+platformConnector:
+  mongodbStore:
+    enabled: false
+  grpcSinkConnector:
+    enabled: false
+  promConnector:
+    enabled: true
+  k8sConnector:
+    enabled: false
+postgresql:
+  enabled: false
+podMonitor:
+  enabled: true
+  interval: 30s
+gpu-health-monitor:
+  processingStrategy: STORE_ONLY
+
+syslog-health-monitor:
+  processingStrategy: STORE_ONLY
+  enabledChecks:
+    - SysLogsXIDError
+  journalDirectoryHostPath: /var/log/journal
+  xidSideCar:
+    enabled: false
+  logLevel: info

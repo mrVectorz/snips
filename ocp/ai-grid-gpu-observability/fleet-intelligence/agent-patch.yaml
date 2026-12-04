@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fleet-intelligence-agent
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  template:
+    metadata:
+      annotations:
+        openshift.io/required-scc: privileged
+    spec:
+      containers:
+        - name: fleet-intelligence-agent
+          volumeMounts:
+            - mountPath: /var/log/fabricmanager.log
+              $patch: delete
+      volumes:
+        - name: fabricmanager-log
+          $patch: delete
+        - name: state
+          hostPath:
+            path: /var/lib/gpu-fleet-agent-1-6-1
+            type: DirectoryOrCreate

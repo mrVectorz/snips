@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: fleetint
+  namespace: gpu-fleet-agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-intelligence-agent
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 8s
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+      metricRelabelings:
+        - sourceLabels: [__name__]
+          regex: dcgm_fi_dev_ecc_(sbe|dbe)_(agg|vol)_total
+          action: keep
+        - regex: uuid
+          action: labeldrop

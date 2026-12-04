@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fleet-intelligence-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: metrics-proxy
+          image: quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:b9c70418a34e60ae7e103cd670ca17bf2b6aff0e5303cbb33b721d7a9a182ed3
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              cp /usr/sbin/haproxy /run/fleetint-proxy/haproxy
+              exec /run/fleetint-proxy/haproxy -W -db -f /etc/fleetint-metrics/haproxy.cfg
+          ports:
+            - {name: metrics, containerPort: 15134}
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {cpu: 50m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - {name: metrics-config, mountPath: /etc/fleetint-metrics, readOnly: true}
+            - {name: metrics-runtime, mountPath: /run/fleetint-proxy}
+      volumes:
+        - name: metrics-config
+          configMap:
+            name: fleetint-metrics
+        - name: metrics-runtime
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}

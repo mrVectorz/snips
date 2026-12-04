@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gpu-fleet-agent
+resources:
+  - agent.yaml
+images:
+  - name: nvcr.io/nvidia/fleet-intelligence/agent
+    digest: sha256:1fe4493819e3ee92f20588b050978f8438699f51ab6eb88e9b429ba8994ff988
+patches:
+  - path: agent-patch.yaml
+  - path: metrics-patch.yaml

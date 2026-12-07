@@ -64,14 +64,35 @@ hermes --cli
 
 If the title stays fixed, check that you're in an interactive terminal with a `TERM` other than `dumb` and that the tab displays application titles. If the TUI starts with an older bundle, check the rebuild output and confirm the launcher points at the patched checkout.
 
-## 4. Roll back or update
+## 4. Update Hermes and reapply the patch
 
-Close the patched session. Switch back to the branch recorded in step 1. If you started from the detached release tag, use this from the source checkout.
+For routine updates I run [update-with-tab-chime.sh](update-with-tab-chime.sh) from a regular shell after closing my Hermes terminal sessions. It works with the pinned patch, a patched branch created by the wrapper, or a tagged stable source checkout. Keep `origin` pointed at NousResearch and have your Git name and email set so Git can record the patch on a newer release.
 
 ```bash
-git switch --detach v0.23.6
+~/Documents/snips/hermes/update-with-tab-chime.sh
 ```
 
-If the completion bell was off before, restore it with `hermes config set display.bell_on_complete false` in the same profile. If you use the TUI, do the forced rebuild from step 3 once more after switching back.
+If your Hermes checkout is elsewhere, pass its path with `HERMES_SOURCE_DIR`.
 
-I switch back to the stock checkout before running `hermes update`. Once an upstream release includes the change, use that release and keep the completion bell enabled if you want the chime.
+```bash
+HERMES_SOURCE_DIR="$HOME/src/hermes-agent" ~/Documents/snips/hermes/update-with-tab-chime.sh
+```
+
+The wrapper checks for a clean checkout, switches to the stock base and runs `hermes update --channel stable`. It leaves Hermes' update prompts visible. If Hermes stays on the same release, the wrapper switches back to the patched branch. After a successful update, it applies the pinned patch on a new `local/tab-spinner-chime-<commit>` branch and keeps the previous branch available. Reopen Hermes and repeat the tab and bell checks from step 3. Use the forced TUI launch from step 3 if you need to rebuild the bundle.
+
+If Hermes reports an update error, read its output before retrying. If the patch conflicts, the wrapper aborts the cherry-pick and leaves the new stable release checked out. I keep using the stock release until I have a compatible patch. Run the wrapper again after fixing a recoverable problem, such as missing Git identity. Run one update at a time, including any updates started from the app.
+
+If the wrapper was killed and reports a leftover `tab-chime-update.lock`, confirm the wrapper and updater have both stopped. From the Hermes checkout, inspect `git status` and finish or abort any operation Git reports. Then clear the wrapper lock with `rmdir "$(git rev-parse --git-path tab-chime-update.lock)"` and retry.
+
+Once the stable release includes the change, use the regular `hermes update` path from the stock checkout. The wrapper leaves upstream code checked out if it finds the pinned commit in the release or the cherry-pick is empty. If upstream ships a revised patch, check the release notes and verify the tab and bell on stock Hermes.
+
+## 5. Remove the local patch
+
+Close the patched Hermes sessions. From the source checkout, confirm `git status --short --branch` shows the patched branch with no pending changes, then detach at its parent. That is the stock release underneath the patch, including after a wrapper update.
+
+```bash
+git log -2 --oneline
+git switch --detach HEAD^1
+```
+
+If you're removing the patch from the original v0.23.6 checkout and want to return to the named branch you recorded in step 1, switch to that branch. If the bell was off before, restore it with `hermes config set display.bell_on_complete false` in the same profile. If you use the TUI, repeat the forced rebuild from step 3 after switching back.

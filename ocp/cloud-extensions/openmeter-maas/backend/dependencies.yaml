@@ -1,0 +1,497 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meter-kafka-config
+  namespace: ${METERING_NAMESPACE}
+data:
+  server.properties: |
+    process.roles=broker,controller
+    node.id=1
+    controller.quorum.voters=1@127.0.0.1:9093
+    listeners=PLAINTEXT://:9092,CONTROLLER://:9093
+    advertised.listeners=PLAINTEXT://meter-kafka:9092
+    controller.listener.names=CONTROLLER
+    listener.security.protocol.map=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+    inter.broker.listener.name=PLAINTEXT
+    log.dirs=/data/kafka
+    offsets.topic.replication.factor=1
+    transaction.state.log.replication.factor=1
+    transaction.state.log.min.isr=1
+    default.replication.factor=1
+    num.partitions=1
+    group.initial.rebalance.delay.ms=0
+    auto.create.topics.enable=false
+    log.retention.hours=168
+    log.retention.bytes=536870912
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meter-clickhouse-config
+  namespace: ${METERING_NAMESPACE}
+data:
+  config.xml: |
+    <clickhouse>
+        <logger><level>information</level><console>true</console></logger>
+        <listen_host>0.0.0.0</listen_host>
+        <http_port>8123</http_port>
+        <tcp_port>9000</tcp_port>
+        <path>/var/lib/clickhouse/</path>
+        <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
+        <user_files_path>/var/lib/clickhouse/user_files/</user_files_path>
+        <format_schema_path>/var/lib/clickhouse/format_schemas/</format_schema_path>
+        <users_config>users.xml</users_config>
+        <max_thread_pool_size>512</max_thread_pool_size>
+        <background_schedule_pool_size>16</background_schedule_pool_size>
+        <background_buffer_flush_schedule_pool_size>4</background_buffer_flush_schedule_pool_size>
+        <background_message_broker_schedule_pool_size>4</background_message_broker_schedule_pool_size>
+        <background_distributed_schedule_pool_size>4</background_distributed_schedule_pool_size>
+        <max_server_memory_usage>1500000000</max_server_memory_usage>
+        <mark_cache_size>67108864</mark_cache_size>
+        <timezone>UTC</timezone>
+    </clickhouse>
+  users.xml: |
+    <clickhouse>
+        <profiles>
+            <default><max_memory_usage>536870912</max_memory_usage><max_threads>4</max_threads></default>
+        </profiles>
+        <users>
+            <default>
+                <password from_env="CLICKHOUSE_PASSWORD"/>
+                <networks><ip>0.0.0.0/0</ip><ip>::1</ip></networks>
+                <profile>default</profile>
+                <quota>default</quota>
+            </default>
+        </users>
+        <quotas><default/></quotas>
+    </clickhouse>
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meter-kafka
+  namespace: ${METERING_NAMESPACE}
+spec:
+  selector:
+    app.kubernetes.io/name: meter-kafka
+  ports:
+  - name: kafka
+    port: 9092
+    targetPort: kafka
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: meter-kafka
+  namespace: ${METERING_NAMESPACE}
+spec:
+  storageClassName: ${BACKEND_STORAGE_CLASS}
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meter-kafka
+  namespace: ${METERING_NAMESPACE}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meter-kafka
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: meter-kafka
+        app.kubernetes.io/part-of: ${METERING_NAMESPACE}
+    spec:
+      serviceAccountName: metering
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: meter-kafka
+      - name: tmp
+        emptyDir:
+          sizeLimit: 512Mi
+      - name: config
+        configMap:
+          name: meter-kafka-config
+      containers:
+      - name: meter-kafka
+        image: docker.io/apache/kafka@sha256:9a129e03121d46d74349a480f8f17082df3dd411b28281c9eabb95cf096370b9
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: kafka
+          containerPort: 9092
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: '2'
+            memory: 1Gi
+        readinessProbe:
+          tcpSocket:
+            port: kafka
+          periodSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+        - name: config
+          mountPath: /etc/rfp
+          readOnly: true
+        command:
+        - /bin/sh
+        - -ec
+        args:
+        - |
+          mkdir -p /tmp/kafka-logs /data/kafka
+          /opt/kafka/bin/kafka-storage.sh format --ignore-formatted --cluster-id JsIWC2jASGCiVFMxkzXdpg --config /etc/rfp/server.properties
+          exec /opt/kafka/bin/kafka-server-start.sh /etc/rfp/server.properties
+        env:
+        - name: KAFKA_HEAP_OPTS
+          value: -Xms256m -Xmx512m
+        - name: LOG_DIR
+          value: /tmp/kafka-logs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meter-clickhouse
+  namespace: ${METERING_NAMESPACE}
+spec:
+  selector:
+    app.kubernetes.io/name: meter-clickhouse
+  ports:
+  - name: native
+    port: 9000
+    targetPort: native
+  - name: http
+    port: 8123
+    targetPort: http
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: meter-clickhouse
+  namespace: ${METERING_NAMESPACE}
+spec:
+  storageClassName: ${BACKEND_STORAGE_CLASS}
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meter-clickhouse
+  namespace: ${METERING_NAMESPACE}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meter-clickhouse
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: meter-clickhouse
+        app.kubernetes.io/part-of: ${METERING_NAMESPACE}
+    spec:
+      serviceAccountName: metering
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: meter-clickhouse
+      - name: tmp
+        emptyDir:
+          sizeLimit: 512Mi
+      - name: config
+        configMap:
+          name: meter-clickhouse-config
+      containers:
+      - name: meter-clickhouse
+        image: docker.io/clickhouse/clickhouse-server@sha256:74da41cd61db84f652c6364fd30d59e19b7276d34f7c82515f5f0e70d6f325da
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: native
+          containerPort: 9000
+        - name: http
+          containerPort: 8123
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        readinessProbe:
+          httpGet:
+            path: /ping
+            port: http
+          periodSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/clickhouse
+        - name: tmp
+          mountPath: /tmp
+        - name: config
+          mountPath: /etc/rfp
+          readOnly: true
+        command:
+        - clickhouse
+        - server
+        args:
+        - --config-file=/etc/rfp/config.xml
+        env:
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openmeter-database
+              key: clickhouse-password
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meter-postgres
+  namespace: ${METERING_NAMESPACE}
+spec:
+  selector:
+    app.kubernetes.io/name: meter-postgres
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: postgres
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: meter-postgres
+  namespace: ${METERING_NAMESPACE}
+spec:
+  storageClassName: ${BACKEND_STORAGE_CLASS}
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meter-postgres
+  namespace: ${METERING_NAMESPACE}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meter-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: meter-postgres
+        app.kubernetes.io/part-of: ${METERING_NAMESPACE}
+    spec:
+      serviceAccountName: metering
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: meter-postgres
+      - name: tmp
+        emptyDir:
+          sizeLimit: 512Mi
+      containers:
+      - name: meter-postgres
+        image: docker.io/postgres@sha256:99b1da76e9e628f519f2aff2a2595128d7abb377ee1d7cc991ee45257efb05f0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: postgres
+          containerPort: 5432
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -h
+            - 127.0.0.1
+            - -U
+            - openmeter
+            - -d
+            - openmeter
+          periodSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+        - name: tmp
+          mountPath: /tmp
+        env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/db
+        - name: POSTGRES_DB
+          value: openmeter
+        - name: POSTGRES_USER
+          value: openmeter
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openmeter-database
+              key: postgres-password
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meter-redis
+  namespace: ${METERING_NAMESPACE}
+spec:
+  selector:
+    app.kubernetes.io/name: meter-redis
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: redis
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: meter-redis
+  namespace: ${METERING_NAMESPACE}
+spec:
+  storageClassName: ${BACKEND_STORAGE_CLASS}
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meter-redis
+  namespace: ${METERING_NAMESPACE}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meter-redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: meter-redis
+        app.kubernetes.io/part-of: ${METERING_NAMESPACE}
+    spec:
+      serviceAccountName: metering
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: meter-redis
+      - name: tmp
+        emptyDir:
+          sizeLimit: 512Mi
+      containers:
+      - name: meter-redis
+        image: docker.io/redis@sha256:976ab0f0939b78c06d802bcd3bea44c5142ea9a756a57b861e08819817f768c8
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: redis
+          containerPort: 6379
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        readinessProbe:
+          tcpSocket:
+            port: redis
+          periodSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+        command:
+        - redis-server
+        args:
+        - --appendonly
+        - 'yes'
+        - --dir
+        - /data
+        - --maxmemory
+        - 96mb
+        - --maxmemory-policy
+        - noeviction
+        - --protected-mode
+        - 'no'

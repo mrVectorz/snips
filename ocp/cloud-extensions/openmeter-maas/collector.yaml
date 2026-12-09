@@ -1,0 +1,38 @@
+extensions:
+  file_storage/queue:
+    directory: /var/lib/otelcol
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls:
+          cert_file: /tls/tls.crt
+          key_file: /tls/tls.key
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 96
+    spike_limit_mib: 24
+  batch:
+    send_batch_size: 32
+    send_batch_max_size: 32
+    timeout: 1s
+exporters:
+  otlp_http/adapter:
+    logs_endpoint: http://127.0.0.1:8080/v1/logs
+    encoding: json
+    compression: none
+    timeout: 15s
+    sending_queue:
+      storage: file_storage/queue
+      queue_size: 1024
+    retry_on_failure:
+      max_elapsed_time: 0s
+service:
+  extensions: [file_storage/queue]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/adapter]

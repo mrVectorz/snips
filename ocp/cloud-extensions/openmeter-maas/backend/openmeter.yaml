@@ -1,0 +1,179 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openmeter-config
+  namespace: ${METERING_NAMESPACE}
+data:
+  config.yaml: |
+    environment: rfp-lab
+    ingest:
+      kafka:
+        broker: meter-kafka:9092
+        topicMetadataRefreshInterval: 10s
+    aggregation:
+      clickhouse:
+        address: meter-clickhouse:9000
+        username: default
+        database: default
+        maxOpenConns: 8
+        maxIdleConns: 4
+    sink:
+      minCommitCount: 1
+      namespaceRefetch: 3s
+      namespaceRefetchTimeout: 2s
+      kafka:
+        brokers: meter-kafka:9092
+        topicMetadataRefreshInterval: 10s
+      dedupe:
+        enabled: true
+        driver: redis
+        config:
+          address: meter-redis:6379
+          database: 0
+          expiration: 168h
+    postgres:
+      host: meter-postgres
+      database: openmeter
+      user: openmeter
+      port: 5432
+      options:
+        sslVerify: disable
+        poolMaxConns: 12
+      autoMigrate: migration
+    portal:
+      enabled: true
+      tokenExpiration: 20m
+      cors:
+        enabled: false
+    meters:
+      - slug: inference_completed_requests
+        eventType: inference.completed
+        aggregation: COUNT
+        groupBy:
+          model: $.model
+      - slug: inference_input_tokens
+        eventType: inference.completed
+        aggregation: SUM
+        valueProperty: $.input_tokens
+        groupBy:
+          model: $.model
+      - slug: inference_output_tokens
+        eventType: inference.completed
+        aggregation: SUM
+        valueProperty: $.output_tokens
+        groupBy:
+          model: $.model
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openmeter-api
+  namespace: ${METERING_NAMESPACE}
+spec:
+  selector:
+    app.kubernetes.io/name: openmeter-api
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  - name: telemetry
+    port: 10000
+    targetPort: telemetry
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openmeter-api
+  namespace: ${METERING_NAMESPACE}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openmeter-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: openmeter-api
+        app.kubernetes.io/part-of: ${METERING_NAMESPACE}
+    spec:
+      serviceAccountName: metering
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: config
+        configMap:
+          name: openmeter-config
+      containers:
+      - name: openmeter
+        image: ghcr.io/openmeterio/openmeter@sha256:2a198d7f6465c2483aafb1d92bff7d6547ab8d1769874e20eecaec85d2395f19
+        command:
+        - openmeter
+        args:
+        - --telemetry-address
+        - 0.0.0.0:10000
+        - --config
+        - /etc/openmeter/config.yaml
+        - --address
+        - 0.0.0.0:8080
+        ports:
+        - name: telemetry
+          containerPort: 10000
+        - name: http
+          containerPort: 8080
+        env:
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openmeter-database
+              key: postgres-password
+        - name: AGGREGATION_CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openmeter-database
+              key: clickhouse-password
+        - name: PORTAL_TOKENSECRET
+          valueFrom:
+            secretKeyRef:
+              name: openmeter-portal
+              key: signing-key
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        startupProbe:
+          httpGet:
+            path: /healthz/live
+            port: telemetry
+          periodSeconds: 5
+          failureThreshold: 36
+        readinessProbe:
+          httpGet:
+            path: /healthz/ready
+            port: telemetry
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz/live
+            port: telemetry
+          periodSeconds: 10
+          failureThreshold: 3
+        volumeMounts:
+        - name: config
+          mountPath: /etc/openmeter
+          readOnly: true

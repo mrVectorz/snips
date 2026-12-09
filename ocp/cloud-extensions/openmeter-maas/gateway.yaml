@@ -1,0 +1,155 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: maas-openmeter-usage
+  namespace: ${GATEWAY_NAMESPACE}
+spec:
+  priority: 21
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: ${GATEWAY_NAME}
+  configPatches:
+    - applyTo: CLUSTER
+      patch:
+        operation: ADD
+        value:
+          name: maas_openmeter_otlp
+          type: STRICT_DNS
+          connect_timeout: 2s
+          http2_protocol_options: {}
+          load_assignment:
+            cluster_name: maas_openmeter_otlp
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: maas-openmeter-receiver.${METERING_NAMESPACE}.svc
+                          port_value: 4317
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              sni: maas-openmeter-receiver.${METERING_NAMESPACE}.svc
+              auto_sni_san_validation: true
+              common_tls_context:
+                alpn_protocols: [h2]
+                tls_params: {tls_minimum_protocol_version: TLSv1_2}
+                validation_context:
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.wasm
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.header_to_metadata.maas_openmeter
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.header_to_metadata.v3.Config
+            request_rules:
+              - header: X-MaaS-Subscription
+                on_header_present:
+                  metadata_namespace: maas.openmeter
+                  key: subscription
+                  type: STRING
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+      patch:
+        operation: INSERT_FIRST
+        value:
+          name: maas-openmeter-usage-body
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher
+            extension_config:
+              name: composite
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.http.composite.v3.Composite
+            xds_matcher:
+              matcher_list:
+                matchers:
+                  - predicate:
+                      single_predicate:
+                        input:
+                          name: request-headers
+                          typed_config:
+                            "@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                            header_name: ":path"
+                        value_match:
+                          exact: "${INFERENCE_PATH}"
+                    on_match:
+                      action:
+                        name: extract-maas-usage
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.composite.v3.ExecuteFilterAction
+                          typed_config:
+                            name: envoy.filters.http.json_to_metadata
+                            typed_config:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.json_to_metadata.v3.JsonToMetadata
+                              response_rules:
+                                rules:
+                                  - selectors: [{key: id}]
+                                    on_present: {metadata_namespace: maas.openmeter, key: completion_id}
+                                  - selectors: [{key: usage}, {key: prompt_tokens}]
+                                    on_present: {metadata_namespace: maas.openmeter, key: tokens_prompt}
+                                  - selectors: [{key: usage}, {key: completion_tokens}]
+                                    on_present: {metadata_namespace: maas.openmeter, key: tokens_completion}
+                                  - selectors: [{key: usage}, {key: total_tokens}]
+                                    on_present: {metadata_namespace: maas.openmeter, key: tokens_total}
+    - applyTo: NETWORK_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+      patch:
+        operation: MERGE
+        value:
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+            access_log:
+              - name: envoy.access_loggers.open_telemetry
+                filter:
+                  extension_filter:
+                    name: envoy.access_loggers.extension_filters.cel
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                      expression: >-
+                        request.method == 'POST' && response.code == 200 &&
+                        'maas.openmeter' in metadata.filter_metadata &&
+                        'subscription' in metadata.filter_metadata['maas.openmeter'] &&
+                        'completion_id' in metadata.filter_metadata['maas.openmeter']
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.access_loggers.open_telemetry.v3.OpenTelemetryAccessLogConfig
+                  common_config:
+                    log_name: maas-openmeter
+                    transport_api_version: V3
+                    flush_interval: 1s
+                    grpc_service:
+                      envoy_grpc: {cluster_name: maas_openmeter_otlp}
+                  attributes:
+                    values:
+                      - key: response_code
+                        value: {string_value: "%RESPONSE_CODE%"}
+                      - key: subscription
+                        value: {string_value: "%DYNAMIC_METADATA(maas.openmeter:subscription)%"}
+                      - key: completion_id
+                        value: {string_value: "%DYNAMIC_METADATA(maas.openmeter:completion_id)%"}
+                      - key: tokens_prompt
+                        value: {string_value: "%DYNAMIC_METADATA(maas.openmeter:tokens_prompt)%"}
+                      - key: tokens_completion
+                        value: {string_value: "%DYNAMIC_METADATA(maas.openmeter:tokens_completion)%"}
+                      - key: tokens_total
+                        value: {string_value: "%DYNAMIC_METADATA(maas.openmeter:tokens_total)%"}

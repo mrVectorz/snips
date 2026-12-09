@@ -19,15 +19,32 @@ flowchart LR
     Meter --> Operator[Platform-wide totals]
 ```
 
-This procedure covers successful non-streaming OpenAI-compatible chat
-responses through the specified path using native MaaS API keys. It
-requires an Istio gateway with the
-Envoy JSON-to-metadata and OpenTelemetry access log extensions, and a
-MaaS authorization filter that sets `X-MaaS-Subscription`. The scoped
-example was tested on OpenShift 4.22 using the Kuadrant auth Wasm filter.
-Inspect your graph before applying. For a gateway that already emits native
-usage logs, use those where they provide equivalent fields and keep one
-billing producer per request. [OpenShift AI MaaS documentation](https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/html-single/govern_llm_access_with_models-as-a-service/index)
+This procedure covers successful OpenAI-compatible chat responses through
+the specified path using native MaaS API keys. It meters both JSON responses
+and completed Server-Sent Events (SSE) streams with a final usage event.
+It requires the Envoy JSON-to-metadata, Lua and OpenTelemetry access log
+extensions, and a MaaS authorization filter that sets
+`X-MaaS-Subscription`. The scoped example was tested on OpenShift 4.22 and
+RHOAI 3.5.4 with the Kuadrant auth Wasm filter.
+[OpenShift AI MaaS documentation](https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/html-single/govern_llm_access_with_models-as-a-service/index)
+
+### Choose the usage source
+
+Check for an operator-managed MaaS usage-log path first. The upstream MaaS
+configuration uses JSON-to-metadata for ordinary responses, a Lua reader
+for SSE and an OpenTelemetry collector for Loki. If that path is enabled
+and supplies the subscription, stable request identifier and final token
+counts, reuse it as the source for an OpenMeter adapter. Keep one
+OpenMeter producer per request and verify the source fields end to end.
+The stock path's collector sends to Loki. It needs an adapter or another
+export stage to reach OpenMeter. [MaaS usage-log setup](https://github.com/opendatahub-io/models-as-a-service/blob/main/docs/content/observability/setup.md) · [MaaS Envoy usage-log filter](https://github.com/opendatahub-io/models-as-a-service/blob/main/deployment/components/observability/usage-logs/dsci-managed/envoy-otel-access-log.yaml)
+
+The lab's installed RHOAI 3.5.4 deployment had no native usage-log
+EnvoyFilter, usage-log collector or dedicated usage LokiStack. The
+example applies the same JSON and Lua capture approach to a single alias
+and sends it to the TLS OpenMeter receiver. It reassembles only the
+current SSE event across transport chunks and emits usage after
+`[DONE]`. It leaves the response body and its delivery unchanged.
 
 ## 1. Verify prerequisites and select the metered route
 
@@ -320,6 +337,30 @@ unchanged. The adapter's event ID uses the OSAC tenant, project, alias
 and server completion ID, with a stable CloudEvents source. Reusing the
 same source and event ID tests OpenMeter deduplication.
 
+For the streaming check, request final usage and keep the connection
+open until `[DONE]`. Use identity encoding for this filter unless your
+gateway already decompresses the response before capture.
+
+```bash
+curl -NfsS --max-time 60 --cacert "$GRID_CA" -H "@$EAST_KEY_HEADER" \
+  -H 'Content-Type: application/json' -H 'Accept-Encoding: identity' \
+  --data "$(jq -nc --arg model "$MAAS_MODEL" '{
+    model:$model,messages:[{role:"user",content:"Reply with ready."}],
+    max_tokens:32,temperature:0,stream:true,stream_options:{include_usage:true}}')" \
+  "$MAAS_URL$INFERENCE_PATH" |
+  jq -Rrc 'select(startswith("data: ")) | ltrimstr("data: ") |
+           if .=="[DONE]" then {done:true}
+           else fromjson | select(.usage != null) | {id,usage} end'
+```
+
+Expect the final usage and a `done:true` line. Run the same meter queries
+again and verify one new completion and matching input and output counts.
+Stock MaaS can enforce `include_usage` for OpenAI Chat Completions.
+Omitting it or sending `false` may still produce a valid usage event.
+If a provider completes without final usage, or the client cancels before
+`[DONE]`, this filter records no completed usage.
+[MaaS stream-usage enforcer](https://github.com/opendatahub-io/ai-gateway-payload-processing/pull/367)
+
 Mint a short-lived OpenMeter portal token from the private administrative
 session to verify a tenant view. The portal endpoint uses the token's
 subject and meter allowlist. In the lab it returned the same tenant
@@ -357,13 +398,13 @@ draft invoices with the sandbox app before enabling payments.
 [OpenMeter billing overview](https://openmeter.io/docs/billing/overview) ·
 [Customer attribution](https://openmeter.io/docs/billing/customer/quickstart)
 
-The example does not capture streaming usage, images, embeddings, cached
-token price adjustments or incomplete responses. A streaming response can
-return usage without producing an event here. The Collector queues after
-receipt, but the Envoy telemetry hop can lose events when unavailable.
-Qualify an acknowledged gateway event source or a replayable source of
-record, reconciliation and these coverage gaps before invoicing. Count
-requests denied or throttled independently of billable completions.
+The example captures completed OpenAI chat usage. Multimodal usage
+dimensions, embeddings, cached-token pricing and incomplete responses are
+outside this profile. The Collector queues after receipt, but the Envoy
+telemetry hop can lose events when unavailable. Qualify an acknowledged
+gateway event source or a replayable source of record, and reconcile usage
+before invoicing. Count denied or throttled requests independently of
+billable completions.
 
 ### Lab acceptance
 
@@ -373,14 +414,21 @@ and 27 output tokens. Tenant B had three requests, 66 input tokens and
 22 output tokens. The four project rows and both tenant rows reconciled
 to eight requests, 175 input tokens and 49 output tokens. An anonymous
 request got HTTP 401. Replaying one event returned HTTP 204 and left all
-three meter totals unchanged. A streaming control returned usage to the
-client while the meters stayed unchanged. The collector queue claim was
-Bound, the receiver ran under `restricted-v2`, and OpenMeter produced
-zero invoices. In a separate protocol control after adding the native
+three meter totals unchanged. The collector queue claim was Bound, the
+receiver ran under `restricted-v2`, and OpenMeter produced zero invoices.
+In a separate protocol control after adding the native
 key match, a MaaS API key and an OpenShift service account token each
 returned HTTP 200. Only the normal MaaS API-key request contributed an
 event. Use a subject filter to exclude that control from the two-tenant
 totals.
+
+The streaming follow-up reconciled three completed SSE requests and one
+JSON control to four OpenMeter events, 92 input tokens and eight output
+tokens. The provider returned an identity-encoded stream even when the
+client accepted gzip. The gateway also supplied usage for a stream whose
+client requested `include_usage:false`. An early client cancellation
+produced no completion event. The parser controls exercised split SSE
+frames, missing usage and missing `[DONE]`.
 
 ## 6. Stop or roll back
 

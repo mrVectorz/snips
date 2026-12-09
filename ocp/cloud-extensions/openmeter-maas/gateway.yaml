@@ -79,7 +79,7 @@ spec:
             xds_matcher:
               matcher_list:
                 matchers:
-                  - predicate:
+                  - predicate: &metered_chat
                       and_matcher:
                         predicate:
                           - single_predicate:
@@ -117,6 +117,137 @@ spec:
                                     on_present: {metadata_namespace: maas.openmeter, key: tokens_completion}
                                   - selectors: [{key: usage}, {key: total_tokens}]
                                     on_present: {metadata_namespace: maas.openmeter, key: tokens_total}
+    # Use the MaaS usage-log pattern: JSON metadata plus a Lua bodyChunks
+    # reader for SSE. Keep only the current event across transport chunks.
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+      patch:
+        operation: INSERT_FIRST
+        value:
+          name: maas-openmeter-usage-sse
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher
+            extension_config:
+              name: composite
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.http.composite.v3.Composite
+            xds_matcher:
+              matcher_list:
+                matchers:
+                  - predicate: *metered_chat
+                    on_match:
+                      action:
+                        name: extract-maas-stream-usage
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.composite.v3.ExecuteFilterAction
+                          typed_config:
+                            name: envoy.filters.http.lua
+                            typed_config:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                              default_source_code:
+                                inline_string: |
+                                  local metadata_namespace = "maas.openmeter"
+                                  local max_event_bytes = 16384
+
+                                  local function token_count(usage, key)
+                                    return usage:match('"' .. key .. '"%s*:%s*(%d+)%s*[,}]')
+                                  end
+
+                                  local function completion_usage(frame)
+                                    -- The OpenAI chat protocol emits a usage-only
+                                    -- chunk with an empty choices array.
+                                    if not (frame:match('"object"%s*:%s*"chat%.completion%.chunk"')
+                                            and frame:match('"choices"%s*:%s*%[%s*%]')) then
+                                      return nil
+                                    end
+                                    local id = frame:match('"id"%s*:%s*"([%w_.:%-]+)"')
+                                    local usage = frame:match('"usage"%s*:%s*(%b{})')
+                                    if not (id and usage) then return nil end
+
+                                    local prompt = token_count(usage, "prompt_tokens")
+                                    local completion = token_count(usage, "completion_tokens")
+                                    local total = token_count(usage, "total_tokens")
+                                    if not (prompt and completion and total) then return nil end
+                                    return {completion_id = id, tokens_prompt = prompt,
+                                            tokens_completion = completion, tokens_total = total}
+                                  end
+
+                                  local function stream_usage(chunks)
+                                    local line, data = "", ""
+                                    local line_too_long, event_too_long = false, false
+                                    local candidate, done = nil, false
+
+                                    local function finish_line()
+                                      if line_too_long then
+                                        event_too_long = true
+                                      elseif line == "" or line == "\r" then
+                                        if event_too_long then
+                                          candidate = nil
+                                        elseif data:match("^%s*%[DONE%]%s*$") then
+                                          done = true
+                                        elseif data ~= "" then
+                                          candidate = completion_usage(data)
+                                        end
+                                        data, event_too_long = "", false
+                                      elseif not event_too_long then
+                                        local part = line:match("^data: ?(.*)$")
+                                        if part then
+                                          part = part:gsub("\r$", "")
+                                          if #data + #part + 1 <= max_event_bytes then
+                                            data = data .. part .. "\n"
+                                          else
+                                            event_too_long = true
+                                          end
+                                        end
+                                      end
+                                      line, line_too_long = "", false
+                                    end
+
+                                    for chunk in chunks do
+                                      -- Drain the iterator even after [DONE].
+                                      for offset = 0, chunk:length() - 1, max_event_bytes do
+                                        if done then break end
+                                        local size = math.min(max_event_bytes, chunk:length() - offset)
+                                        local bytes = chunk:getBytes(offset, size)
+                                        local cursor = 1
+                                        while cursor <= #bytes and not done do
+                                          local newline = bytes:find("\n", cursor, true)
+                                          local last = newline and newline - 1 or #bytes
+                                          if not line_too_long then
+                                            if #line + last - cursor + 1 <= max_event_bytes then
+                                              line = line .. bytes:sub(cursor, last)
+                                            else
+                                              line_too_long = true
+                                            end
+                                          end
+                                          if newline then finish_line() end
+                                          cursor = last + (newline and 2 or 1)
+                                        end
+                                      end
+                                    end
+                                    if done then return candidate end
+                                  end
+
+                                  function envoy_on_response(response)
+                                    local headers = response:headers()
+                                    local content_type = headers:get("content-type") or ""
+                                    if headers:get(":status") ~= "200"
+                                      or not content_type:find("text/event-stream", 1, true) then
+                                      return
+                                    end
+                                    local usage = stream_usage(response:bodyChunks())
+                                    if usage then
+                                      local metadata = response:streamInfo():dynamicMetadata()
+                                      for key, value in pairs(usage) do
+                                        metadata:set(metadata_namespace, key, value)
+                                      end
+                                    end
+                                  end
     - applyTo: NETWORK_FILTER
       match:
         context: GATEWAY

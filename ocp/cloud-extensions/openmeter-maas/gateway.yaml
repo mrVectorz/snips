@@ -80,14 +80,24 @@ spec:
               matcher_list:
                 matchers:
                   - predicate:
-                      single_predicate:
-                        input:
-                          name: request-headers
-                          typed_config:
-                            "@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
-                            header_name: ":path"
-                        value_match:
-                          exact: "${INFERENCE_PATH}"
+                      and_matcher:
+                        predicate:
+                          - single_predicate:
+                              input:
+                                name: request-path
+                                typed_config:
+                                  "@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  header_name: ":path"
+                              value_match:
+                                exact: "${INFERENCE_PATH}"
+                          - single_predicate:
+                              input:
+                                name: authorization-scheme
+                                typed_config:
+                                  "@type": type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                                  header_name: authorization
+                              value_match:
+                                prefix: "Bearer sk-oai-"
                     on_match:
                       action:
                         name: extract-maas-usage

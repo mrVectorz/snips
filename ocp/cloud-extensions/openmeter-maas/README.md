@@ -20,7 +20,8 @@ flowchart LR
 ```
 
 This procedure covers successful non-streaming OpenAI-compatible chat
-responses through the specified path. It requires an Istio gateway with the
+responses through the specified path using native MaaS API keys. It
+requires an Istio gateway with the
 Envoy JSON-to-metadata and OpenTelemetry access log extensions, and a
 MaaS authorization filter that sets `X-MaaS-Subscription`. The scoped
 example was tested on OpenShift 4.22 using the Kuadrant auth Wasm filter.
@@ -65,7 +66,11 @@ the Istio gateway's
 capture immediately after `envoy.filters.http.wasm` and before the
 payload processor can remove the header. If your authorization stage has
 a different filter name, identify the actual filter before changing the
-manifest. The API key must still be required on the metered path.
+manifest. Confirm the gateway validates native MaaS API keys and uses the
+validated key's subscription. The metering filter matches the native
+`Bearer sk-oai-` scheme before response parsing. Other credential types
+can continue to use whatever inference access the gateway grants them,
+without contributing to these meters.
 
 If your existing model is a Praxis-backed `ExternalModel`, set
 `EXISTING_MODEL` to its name and clone its provider settings into a
@@ -371,7 +376,11 @@ request got HTTP 401. Replaying one event returned HTTP 204 and left all
 three meter totals unchanged. A streaming control returned usage to the
 client while the meters stayed unchanged. The collector queue claim was
 Bound, the receiver ran under `restricted-v2`, and OpenMeter produced
-zero invoices.
+zero invoices. In a separate protocol control after adding the native
+key match, a MaaS API key and an OpenShift service account token each
+returned HTTP 200. Only the normal MaaS API-key request contributed an
+event. Use a subject filter to exclude that control from the two-tenant
+totals.
 
 ## 6. Stop or roll back
 

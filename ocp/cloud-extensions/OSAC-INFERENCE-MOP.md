@@ -2,6 +2,8 @@
 
 This procedure assumes OSAC, its identity provider and an OpenAI-compatible inference gateway are already deployed. It covers an existing tenant and model grant. The service administrator supplies the gateway policy and publishes the model and endpoint on the tenant record.
 
+For per-project MaaS subscriptions and user removal, see the [MaaS key offboarding procedure](OSAC-MAAS-PROJECT-OFFBOARDING-MOP.md).
+
 | Identity | Access |
 | --- | --- |
 | Named OSAC user | Signs in through the browser and reads the tenant's service metadata using the `tenant-reader` role |

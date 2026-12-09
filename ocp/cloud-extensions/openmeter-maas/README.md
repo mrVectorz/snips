@@ -75,7 +75,7 @@ hub nodes and request four dynamically provisioned RWO volumes
 (17 GiB total). The receiver needs another 1 GiB RWO volume.
 
 ```bash
-git clone --branch main https://github.com/mrVectorz/snips.git
+git clone --branch master https://github.com/mrVectorz/snips.git
 cd snips/ocp/cloud-extensions/openmeter-maas
 ```
 

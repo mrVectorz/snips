@@ -47,6 +47,14 @@ hermes config show | sed -n '/Bell:/p'
 
 The second config read should show `complete=on`. The chime comes from your terminal's audible bell. In the same terminal, run `printf '\a'` to check that you can hear it. If it's silent, enable the audible bell in your terminal settings and try again. If you're using tmux or another multiplexer, do the first check in a plain terminal tab so you can tell which layer is handling the bell and title.
 
+Some terminals ignore the TTY bell even when their audible-bell setting is on. Ptyxis 50.1 on Fedora 44 is a confirmed case: `audible-bell` and `visual-bell` are both enabled, yet a bell produces no sound and no flash, while ptyxis's own UI sounds play fine. The patch therefore includes a desktop-side fallback: `display.bell_desktop_chime` plays the freedesktop `bell.oga` through `paplay` (falling back to `canberra-gtk-play`) alongside the TTY bell, on turn completion or blocking prompts. Enable it in the affected profile:
+
+```bash
+hermes config set display.bell_desktop_chime true
+```
+
+On a terminal whose TTY bell already works, both sounds play, so leave the flag off there.
+
 Start the client you use. For the TUI, force a rebuild on the first launch so the bundle includes the patch. Hermes uses its managed Node.js and pnpm for the build.
 
 ```bash
@@ -59,7 +67,7 @@ hermes --cli
 
 1. At the prompt, look for `✓` in the tab title.
 2. Submit a prompt that takes a few seconds. I use “Run `sleep 5`, then reply with ‘done’.” If the TUI stops for an approval, expect `⚠` until you answer it. While the turn runs, the tab should animate.
-3. Let the turn finish. The tab should return to `✓` and the terminal should ring once. Run a second turn and interrupt it with Ctrl+C while it's working. The title should return to idle without a completion bell once the interruption settles.
+3. Let the turn finish. The tab should return to `✓` and you should hear a chime — the terminal bell, or the desktop chime when `bell_desktop_chime` is on. Run a second turn and interrupt it with Ctrl+C while it's working. The title should return to idle without a completion bell once the interruption settles.
 4. Exit Hermes. The previous title should come back on terminals that support saving it.
 
 If the title stays fixed, check that you're in an interactive terminal with a `TERM` other than `dumb` and that the tab displays application titles. If the TUI starts with an older bundle, check the rebuild output and confirm the launcher points at the patched checkout.

@@ -875,6 +875,63 @@ ssh core@"<target-node>" '
 | `No remaining online CPUs available for IRQ handling` | The selected CPU list leaves no other online CPU | Stop and choose a valid eight-CPU list. |
 | MachineConfigPool becomes degraded | Unrelated MCO change or conflict | Do not continue. Preserve logs and review MCO state before rollback. |
 
+### 12.1 Manual Bash fallback
+
+[View a short SSH transcript from the 40-vCPU SNO test](manual-bash-demo.md).
+
+Use [pin-kubelet-irqs-once.sh](pin-kubelet-irqs-once.sh) if the Python helper
+cannot run. If dynamic discovery alone fails, the automated service also
+accepts a reviewed static CPU list.
+
+Complete the prechecks in section 6. After a partial automated apply, use
+section 11 to get back to baseline before starting this fallback. Stop and
+disable the custom timer and service if installed. The operator must review
+the selected eight CPUs against reserved CPUs, complete online SMT sibling
+groups, and workload and NIC placement. The script checks that the supplied
+CPUs are distinct, online, and in the kubelet's effective cpuset.
+
+Copy the script to the target node and run these commands from the directory
+that contains it. Replace `28-35` with the reviewed CPU list.
+
+```bash
+sudo bash ./pin-kubelet-irqs-once.sh 28-35
+sudo bash ./pin-kubelet-irqs-once.sh --apply 28-35
+```
+
+Save the preview and apply output for rollback. Before each host change,
+`--apply` prints the expanded shell command to stdout, including any file
+redirection. Check the planned kubelet list, IRQ target list, and banned mask
+before using `--apply`. The script
+writes the same two runtime drop-ins as the Python helper, pins all current
+kubelet threads with `taskset`, and makes one pass over IRQs whose effective
+affinity overlaps the selected CPUs. It restarts irqbalance if it was active.
+Allow an irqbalance cycle and review any `REVIEW` lines against
+`/proc/irq/<IRQ>/effective_affinity_list`. Resolve any unexplained overlap
+before accepting the change. Check the effective affinity again if devices
+or queues change.
+
+After the planned kubelet restart, verify thread masks and the Go setting
+using host commands:
+
+```bash
+sudo bash -c '
+  set -euo pipefail
+  pid=$(systemctl show -p MainPID --value kubelet.service)
+  taskset --all-tasks --pid --cpu-list "$pid"
+  tr "\000" "\n" < "/proc/$pid/environ" | grep -Fx GOMAXPROCS=8
+  systemctl show irqbalance.service -p ActiveState
+  if systemctl is-active --quiet irqbalance.service; then
+    irq_pid=$(systemctl show -p MainPID --value irqbalance.service)
+    tr "\000" "\n" < "/proc/$irq_pid/environ" | grep "^IRQBALANCE_BANNED_CPUS="
+  fi
+'
+```
+
+Compare the live irqbalance mask, when active, with the preview.
+The fallback applies once. The drop-ins live under `/run` and disappear on
+reboot. Use section 11.2 to roll back with the affinity and irqbalance
+state recorded in the apply output, then run the checks in section 11.5.
+
 ## 13. Evidence to retain
 
 For the change record, retain:

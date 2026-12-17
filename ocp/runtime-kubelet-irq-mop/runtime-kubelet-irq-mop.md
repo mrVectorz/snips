@@ -85,6 +85,10 @@ MachineConfig-managed node configuration and can cause drains and reboots.
 
 ## 3. Tested versions
 
+Affinity and IRQ steering were tested on disposable 16- and 40-vCPU guests.
+The 40-vCPU run also verified the running kubelet's Go parallelism after
+activation and rollback.
+
 | Component | Tested version |
 | --- | --- |
 | OpenShift Container Platform | 4.12.53 |
@@ -176,8 +180,8 @@ explicit operational decision to accept workload overlap.
   Set a workaround-removal deadline and a log-rotation or log-size-monitoring
   control before production use.
 - The helper generates comma-separated 32-bit hexadecimal words for systems
-  with more than 32 CPUs. The tested node had 16 CPUs; representative
-  validation is required before selecting CPUs numbered above 31.
+  with more than 32 CPUs. On the 40-vCPU guest, irqbalance reported the
+  expected mask `0000000f,f0000000` for CPUs `28-35`.
 
 ## 6. Prechecks
 

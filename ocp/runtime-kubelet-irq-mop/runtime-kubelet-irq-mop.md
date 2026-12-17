@@ -24,6 +24,27 @@ This is not a replacement for a `PerformanceProfile`. Use a `PerformanceProfile`
 and the Node Tuning Operator whenever that declarative path is available and
 operationally acceptable.
 
+## Index
+
+1. [Purpose and outcome](#1-purpose-and-outcome)
+2. [Scope and exclusions](#2-scope-and-exclusions)
+3. [Tested versions](#3-tested-versions)
+4. [Required parameters](#4-required-parameters)
+5. [Safety and impact](#5-safety-and-impact)
+6. [Prechecks](#6-prechecks)
+7. [Artifact bundle](#7-artifact-bundle)
+8. [Install and enable](#8-install-and-enable)
+9. [Validation](#9-validation)
+10. [Optional reboot validation](#10-optional-reboot-validation)
+11. [Rollback](#11-rollback)
+12. [Troubleshooting](#12-troubleshooting)
+13. [Evidence to retain](#13-evidence-to-retain)
+14. [Appendix A -- workaround script](#14-appendix-a----workaround-script)
+15. [Appendix B -- validation script](#15-appendix-b----validation-script)
+16. [Appendix C -- service unit](#16-appendix-c----service-unit)
+17. [Appendix D -- timer unit](#17-appendix-d----timer-unit)
+18. [Appendix E -- checksums](#18-appendix-e----checksums)
+
 ### OCP 4.12 systemd compatibility
 
 OCP 4.12 RHCOS uses RHEL 8 systemd 239 with the legacy cgroup hierarchy.

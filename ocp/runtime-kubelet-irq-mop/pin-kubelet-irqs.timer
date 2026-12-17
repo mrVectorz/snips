@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically reapply kubelet and IRQ CPU isolation
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=1s
+Unit=pin-kubelet-irqs.service
+
+[Install]
+WantedBy=timers.target

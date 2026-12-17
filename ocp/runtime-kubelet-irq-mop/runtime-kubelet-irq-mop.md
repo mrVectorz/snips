@@ -86,8 +86,12 @@ MachineConfig-managed node configuration and can cause drains and reboots.
 ## 3. Tested versions
 
 Affinity and IRQ steering were tested on disposable 16- and 40-vCPU guests.
-The 40-vCPU run also verified the running kubelet's Go parallelism after
-activation and rollback.
+The 40-vCPU coverage included both single-node OpenShift and the worker of a
+single-node cluster with one added worker (SNO+1). On both 40-vCPU test nodes,
+irqbalance reported the expected two-word mask `0000000f,f0000000` for CPUs
+`28-35`, and kubelet reported Go parallelism of eight after activation. HTTP
+probes from the control-plane pod to the worker pod passed during the worker
+kubelet restart.
 
 | Component | Tested version |
 | --- | --- |
@@ -179,9 +183,6 @@ explicit operational decision to accept workload overlap.
 - `/var/log/pin-kubelet-irqs.log` is unbounded and duplicates journald output.
   Set a workaround-removal deadline and a log-rotation or log-size-monitoring
   control before production use.
-- The helper generates comma-separated 32-bit hexadecimal words for systems
-  with more than 32 CPUs. On the 40-vCPU guest, irqbalance reported the
-  expected mask `0000000f,f0000000` for CPUs `28-35`.
 
 ## 6. Prechecks
 

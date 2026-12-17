@@ -11,10 +11,11 @@ This MoP applies a temporary, runtime-only host workaround that:
    workload cgroup cpusets;
 2. confines `kubelet.service` to those CPUs;
 3. moves the existing kubelet threads onto those CPUs immediately;
-4. bans those CPUs from irqbalance;
-5. steers writable, movable interrupts onto the remaining online CPUs;
-6. records fixed or kernel-managed interrupts that cannot be moved;
-7. reapplies the settings through a systemd timer without rebooting the node.
+4. sets `GOMAXPROCS=8` for the next kubelet start;
+5. bans those CPUs from irqbalance;
+6. steers writable, movable interrupts onto the remaining online CPUs;
+7. records fixed or kernel-managed interrupts that cannot be moved;
+8. reapplies the affinity settings through a systemd timer.
 
 The workaround does not modify the Machine Config Operator-managed kubelet unit
 or `/etc/sysconfig/irqbalance`. Persistent runtime state is kept under `/run`,
@@ -52,9 +53,11 @@ Although the RHEL 8 build can parse `AllowedCPUs`, the cpuset implementation is
 supported only with the unified hierarchy. Therefore, this procedure does not
 use or validate `AllowedCPUs` as the enforcement mechanism.
 
-Enforcement uses a runtime systemd drop-in containing `CPUAffinity` for future
-kubelet starts and `taskset --all-tasks` for the currently running kubelet
-process. Actual `/proc/<pid>/task/*/status` masks are the validation gate.
+The runtime systemd drop-in sets `CPUAffinity` and `GOMAXPROCS=8` for future
+kubelet starts. `taskset --all-tasks` applies affinity to the current process
+immediately. The Go setting caps parallel execution of Go code at eight and
+takes effect when kubelet starts. Actual `/proc/<pid>/task/*/status` masks are
+the gate for affinity validation.
 irqbalance 1.4.0 is banned from the selected CPUs through the supported
 `IRQBALANCE_BANNED_CPUS` hexadecimal bitmask, not a CPU-list variable.
 Do not enable cgroup v2 as part of this change. On OCP 4.12 that creates
@@ -118,7 +121,8 @@ explicit operational decision to accept workload overlap.
 
 ## 5. Safety and impact
 
-- The normal procedure does not reboot the node or restart kubelet.
+- The helper and timer apply affinity without rebooting the node or restarting
+  kubelet. Activate the Go limit with a planned kubelet restart in section 9.4.
 - `taskset` changes the affinity of current kubelet threads immediately.
 - irqbalance is restarted only when its runtime drop-in changes.
 - IRQ distribution changes while the script runs.
@@ -132,9 +136,10 @@ explicit operational decision to accept workload overlap.
   same paths without requalifying this workaround.
 - Runtime drop-ins and state under `/run` disappear on reboot. The timer starts
   30 seconds after boot and recreates them.
-- If kubelet restarts before the first post-boot timer run, it can briefly use
-  its inherited affinity. After the timer creates the kubelet drop-in, later
-  kubelet restarts use the selected CPUs.
+- If kubelet starts before the first post-boot timer run, it initially uses its
+  inherited settings. The timer reapplies affinity to its existing threads.
+  The Go limit takes effect at the next kubelet start after the drop-in is
+  recreated.
 
 ### Known limitations
 
@@ -249,6 +254,14 @@ oc debug node/"<target-node>" -- chroot /host bash -c '
     echo "kubelet.service already has CPUAffinity; review it before this workaround" >&2
     exit 1
   fi
+  configured_gomaxprocs=$(systemctl show -p Environment --value kubelet.service |
+    tr " " "\n" | awk "/^\"?GOMAXPROCS=/")
+  running_gomaxprocs=$(tr "\000" "\n" < "/proc/${pid}/environ" |
+    awk "/^GOMAXPROCS=/")
+  if [[ -n "${configured_gomaxprocs}${running_gomaxprocs}" ]]; then
+    echo "kubelet already has a GOMAXPROCS setting; review it before this workaround" >&2
+    exit 1
+  fi
   test ! -e /etc/systemd/system/pin-kubelet-irqs.service
   test ! -e /etc/systemd/system/pin-kubelet-irqs.timer
   test ! -e /var/lib/pin-kubelet-irqs/pin_kubelet_irqs.py
@@ -263,9 +276,9 @@ that dynamic discovery must exclude. `lscpu` shows NUMA nodes, physical cores,
 and online status; use it to review hyperthread siblings before the helper
 selects complete sibling groups.
 
-The `CPUAffinity` check aborts if an existing unit or drop-in already sets
-kubelet affinity; systemd can merge multiple assignments, so that state requires
-a separate review rather than this workaround.
+Review any existing kubelet `CPUAffinity` or `GOMAXPROCS` assignment before
+using this workaround. The precheck stops on either setting so rollback can
+restore the original unit and process behaviour.
 The `test ! -e` commands abort the command if a file with the same custom name
 already exists. This prevents an accidental overwrite of unrelated content.
 Record the systemd version and confirm it is the tested 239 release or an
@@ -545,6 +558,8 @@ Expected result:
 {
   "cpu_affinity": "<selected-cpu-list>",
   "selection_mode": "dynamic",
+  "gomaxprocs_configured": true,
+  "gomaxprocs_running": null,
   "bad_thread_count": 0,
   "errors": []
 }
@@ -558,6 +573,26 @@ expected `IRQBALANCE_BANNED_CPUS` hexadecimal mask.
 With no positional argument, the validator reads the selected CPU list from
 `/run/pin-kubelet-irqs/state.json`. A reviewer may pass an explicit CPU list to
 compare it with the recorded selection.
+
+#### Activate and verify the kubelet Go limit
+
+During the approved change window, restart kubelet once after the initial
+validator pass. If the restart is deferred, record the Go limit as pending.
+
+```bash
+ssh core@"<target-node>" '
+  set -euo pipefail
+  sudo systemctl restart kubelet.service
+  sudo /usr/libexec/platform-python \
+    /var/lib/pin-kubelet-irqs/validate_kubelet_irqs.py --json \
+    --require-running-gomaxprocs
+'
+```
+
+Expect `gomaxprocs_configured` and `gomaxprocs_running` to be `true`, with an
+empty `errors` array. The default validator checks the systemd assignment.
+`--require-running-gomaxprocs` also checks that the current kubelet process
+inherited it. Use that flag for subsequent monitoring once the limit is active.
 
 ### 9.5 Inspect the recorded state
 
@@ -666,6 +701,8 @@ Expected result:
 - The timer records a run approximately 30 seconds after boot.
 - The kubelet runtime drop-in is recreated.
 - The validator returns an empty `errors` array.
+- If the running process started before the drop-in was recreated, follow the
+  activation step in section 9.4 to restore the Go limit.
 - No MCO current/desired transition occurs. Any reboot beyond the approved
   intentional reboot is an abort condition.
 
@@ -690,7 +727,7 @@ ssh core@"<target-node>" '
 '
 ```
 
-### 11.2 Remove runtime state and restore affinity
+### 11.2 Remove runtime state and restore kubelet settings
 
 Use the `Cpus_allowed_list` value captured in section 6.4 as
 `<previous-kubelet-affinity>`. If that value was unavailable, use
@@ -704,7 +741,14 @@ ssh core@"<target-node>" '
     /run/systemd/system/irqbalance.service.d/50-pin-kubelet-irqs.conf \
     /run/pin-kubelet-irqs/state.json
   sudo systemctl daemon-reload
-  if ! sudo systemctl is-active --quiet kubelet.service; then
+  if sudo systemctl is-active --quiet kubelet.service; then
+    pid=$(systemctl show -p MainPID --value kubelet.service)
+    running_gomaxprocs=$(sudo cat "/proc/${pid}/environ" | tr "\000" "\n" |
+      awk "/^GOMAXPROCS=8\$/")
+    if [[ -n "${running_gomaxprocs}" ]]; then
+      sudo systemctl restart kubelet.service
+    fi
+  else
     sudo systemctl start kubelet.service
   fi
   pid=$(systemctl show -p MainPID --value kubelet.service)
@@ -726,8 +770,9 @@ What these commands do:
 
 - Removing the runtime drop-ins clears the custom systemd settings for future
   service starts.
-- The conditional start handles an emergency rollback when kubelet has already
-  stopped; it does not restart an active kubelet.
+- If kubelet is running with the workaround's Go limit, rollback restarts it
+  after removing the drop-in so it returns to the baseline Go runtime setting.
+  If kubelet is already stopped, rollback starts it with the baseline settings.
 - `taskset --all-tasks` restores affinity for all current kubelet threads.
 - Restarting irqbalance clears the custom banned-CPU environment and returns
   movable IRQ placement to the node's normal balancing policy. The pre-change
@@ -777,6 +822,9 @@ ssh core@"<target-node>" '
   systemctl show kubelet.service -p CPUAffinity
   pid=$(systemctl show -p MainPID --value kubelet.service)
   awk "/Cpus_allowed_list/ {print}" "/proc/${pid}/status"
+  running_gomaxprocs=$(sudo cat "/proc/${pid}/environ" | tr "\000" "\n" |
+    awk "/^GOMAXPROCS=/")
+  test -z "${running_gomaxprocs}"
   systemctl show irqbalance.service -p Environment -p ActiveState
 '
 oc get node "<target-node>"
@@ -787,6 +835,7 @@ Expected result:
 
 - `CPUAffinity` and `Cpus_allowed_list` match the pre-change affinity, or the
   approved all-online fallback.
+- The running kubelet has returned to its pre-change Go runtime environment.
 - The `irqbalance.service` environment no longer contains
   `IRQBALANCE_BANNED_CPUS`, and its active state matches the captured
   pre-change state.
@@ -816,6 +865,7 @@ ssh core@"<target-node>" '
 | `taskset: failed to set affinity` | The CPU list is invalid, offline, or constrained by a cgroup cpuset | Stop, verify the online CPU list and current kubelet cgroup, and review the selected CPUs before retrying. |
 | Validator reports `unclassified IRQ overlaps` | A new IRQ appeared after the last run | Wait for the next timer run or start `pin-kubelet-irqs.service`, then rerun the validator. If it persists, inspect the IRQ in `state.json`. |
 | Validator reports kubelet thread affinity errors | Kubelet restarted after the last timer run | Start `pin-kubelet-irqs.service` and rerun validation. |
+| Running kubelet is missing `GOMAXPROCS=8` | Kubelet started before the drop-in was loaded, or another setting overrides it | Check the configured assignment and use the planned restart in section 9.4. If the value is still absent, review the unit environment and its environment files. |
 | Kubelet fails to start after a restart | The service affinity is invalid or constrained by a cgroup cpuset | Verify the runtime kubelet drop-in contains the intended `CPUAffinity`, then review the kernel command line and node configuration. |
 | `No remaining online CPUs available for IRQ handling` | The selected CPU list leaves no other online CPU | Stop and choose a valid eight-CPU list. |
 | MachineConfigPool becomes degraded | Unrelated MCO change or conflict | Do not continue. Preserve logs and review MCO state before rollback. |
@@ -831,6 +881,8 @@ For the change record, retain:
 - dynamic `--discover-only` output, or the recorded dynamic error and approved
   static-list decision;
 - validator JSON from at least one successful run;
+- validator JSON confirming the running kubelet inherited `GOMAXPROCS=8`
+  after activation, or the record of the deferred restart;
 - `state.json`;
 - the last 20 log lines;
 - post-change node, ClusterVersion, MachineConfigPool, and ClusterOperator
@@ -1099,7 +1151,9 @@ def load_state():
 
 def set_kubelet_properties(pin_cpus):
     normalized = normalize_cpus(pin_cpus)
-    desired_dropin = f"[Service]\nCPUAffinity={normalized}\n"
+    desired_dropin = (
+        f"[Service]\nCPUAffinity={normalized}\nEnvironment=GOMAXPROCS=8\n"
+    )
     current_dropin = KUBELET_DROPIN.read_text() if KUBELET_DROPIN.exists() else ""
     if current_dropin != desired_dropin:
         KUBELET_RUNTIME_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -1112,7 +1166,7 @@ def set_kubelet_properties(pin_cpus):
     main_pid = run_command(
         ["systemctl", "show", "-p", "MainPID", "--value", "kubelet.service"]
     ).stdout.strip()
-    if not main_pid.isdigit():
+    if not main_pid.isdigit() or int(main_pid) == 0:
         raise RuntimeError(f"Could not determine kubelet MainPID: {main_pid!r}")
     run_command(["taskset", "-a", "-p", "-c", normalized, main_pid])
     log(
@@ -1457,6 +1511,11 @@ def main() -> int:
         help="Optional expected CPU list; default is the recorded selection",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON")
+    parser.add_argument(
+        "--require-running-gomaxprocs",
+        action="store_true",
+        help="Require GOMAXPROCS=8 in the running kubelet after restart",
+    )
     args = parser.parse_args()
 
     errors = []
@@ -1476,10 +1535,16 @@ def main() -> int:
     if len(expected) != 8:
         print("Expected exactly eight CPUs", file=sys.stderr)
         return 2
-    properties = systemctl_show(["CPUAffinity"])
+    properties = systemctl_show(["CPUAffinity", "Environment"])
     affinity = parse_cpu_spec(properties.get("CPUAffinity", ""))
     if affinity != expected:
         errors.append(f"CPUAffinity={normalize_cpus(affinity)}")
+    gomaxprocs_assignment = "GOMAXPROCS=8"
+    configured_gomaxprocs = gomaxprocs_assignment in properties.get(
+        "Environment", ""
+    ).split()
+    if not configured_gomaxprocs:
+        errors.append("kubelet.service Environment is missing GOMAXPROCS=8")
 
     irqbalance_environment = systemctl_show(["Environment"], "irqbalance.service").get(
         "Environment", ""
@@ -1490,12 +1555,24 @@ def main() -> int:
             f"irqbalance banned CPU environment={irqbalance_environment!r}"
         )
 
+    running_gomaxprocs = None
     try:
         pid = kubelet_pid()
         affinities = thread_affinities(pid)
     except Exception as error:
         errors.append(str(error))
         affinities = {}
+    else:
+        if args.require_running_gomaxprocs:
+            try:
+                environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                running_gomaxprocs = (
+                    gomaxprocs_assignment.encode("ascii") in environment
+                )
+                if not running_gomaxprocs:
+                    errors.append("running kubelet is missing GOMAXPROCS=8")
+            except OSError as error:
+                errors.append(f"could not read kubelet process environment: {error}")
 
     bad_threads = {
         thread: affinity_set
@@ -1546,6 +1623,8 @@ def main() -> int:
         "expected_cpus": normalize_cpus(expected),
         "selection_mode": selection_mode,
         "cpu_affinity": normalize_cpus(affinity),
+        "gomaxprocs_configured": configured_gomaxprocs,
+        "gomaxprocs_running": running_gomaxprocs,
         "expected_banned_cpu_mask": cpu_mask(expected),
         "kubelet_pid": pid if "pid" in locals() else None,
         "thread_count": len(affinities),
@@ -1562,6 +1641,9 @@ def main() -> int:
     else:
         print(f"Expected CPUs: {normalize_cpus(expected)}")
         print(f"CPUAffinity: {normalize_cpus(affinity)}")
+        print(f"GOMAXPROCS=8 configured: {configured_gomaxprocs}")
+        if args.require_running_gomaxprocs:
+            print(f"GOMAXPROCS=8 inherited by kubelet: {running_gomaxprocs}")
         print(f"Kubelet threads: {len(affinities)}; bad: {len(bad_threads)}")
         print(f"IRQ overlaps: {len(irq_overlaps)}; fixed/managed: {len(fixed_or_managed)}; failed: {len(failed_irqs)}")
         for error in errors:
@@ -1616,8 +1698,8 @@ Expected SHA-256 values for the template files in this repository are:
 
 | Artefact | SHA-256 |
 | --- | --- |
-| `pin_kubelet_irqs.py` | `40604251253464b322a4cc5ea355b06c37bf28cba4ad8caa2a9eaf4274704ced` |
-| `validate_kubelet_irqs.py` | `627e00ac219bee2e9f14058564d6c7c4f83a06e13be82963948cb141da7eb18e` |
+| `pin_kubelet_irqs.py` | `cdf53bd20706522167c4007e6aa14c996ed1381aa8a001175f3b7668a83c9fab` |
+| `validate_kubelet_irqs.py` | `031d2ecb88585e27f16dff8602b6460c8fd40e2fd4348d887d9740b0fd90adf6` |
 | `pin-kubelet-irqs.service` (template) | `c647be54ce9cc5ad39e8a1c10e61133dc893214d515eb806c405edc3aaa43ff1` |
 | `pin-kubelet-irqs.timer` | `426ac702d6fd1d6ce22adab8f2f314172a03ac0193a590a52da3e1cf5e12920f` |
 

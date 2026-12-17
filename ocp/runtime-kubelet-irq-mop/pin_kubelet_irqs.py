@@ -255,7 +255,9 @@ def load_state():
 
 def set_kubelet_properties(pin_cpus):
     normalized = normalize_cpus(pin_cpus)
-    desired_dropin = f"[Service]\nCPUAffinity={normalized}\n"
+    desired_dropin = (
+        f"[Service]\nCPUAffinity={normalized}\nEnvironment=GOMAXPROCS=8\n"
+    )
     current_dropin = KUBELET_DROPIN.read_text() if KUBELET_DROPIN.exists() else ""
     if current_dropin != desired_dropin:
         KUBELET_RUNTIME_DIR.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -268,7 +270,7 @@ def set_kubelet_properties(pin_cpus):
     main_pid = run_command(
         ["systemctl", "show", "-p", "MainPID", "--value", "kubelet.service"]
     ).stdout.strip()
-    if not main_pid.isdigit():
+    if not main_pid.isdigit() or int(main_pid) == 0:
         raise RuntimeError(f"Could not determine kubelet MainPID: {main_pid!r}")
     run_command(["taskset", "-a", "-p", "-c", normalized, main_pid])
     log(

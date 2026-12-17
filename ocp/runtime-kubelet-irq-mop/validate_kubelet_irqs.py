@@ -111,6 +111,11 @@ def main() -> int:
         help="Optional expected CPU list; default is the recorded selection",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON")
+    parser.add_argument(
+        "--require-running-gomaxprocs",
+        action="store_true",
+        help="Require GOMAXPROCS=8 in the running kubelet after restart",
+    )
     args = parser.parse_args()
 
     errors = []
@@ -130,10 +135,16 @@ def main() -> int:
     if len(expected) != 8:
         print("Expected exactly eight CPUs", file=sys.stderr)
         return 2
-    properties = systemctl_show(["CPUAffinity"])
+    properties = systemctl_show(["CPUAffinity", "Environment"])
     affinity = parse_cpu_spec(properties.get("CPUAffinity", ""))
     if affinity != expected:
         errors.append(f"CPUAffinity={normalize_cpus(affinity)}")
+    gomaxprocs_assignment = "GOMAXPROCS=8"
+    configured_gomaxprocs = gomaxprocs_assignment in properties.get(
+        "Environment", ""
+    ).split()
+    if not configured_gomaxprocs:
+        errors.append("kubelet.service Environment is missing GOMAXPROCS=8")
 
     irqbalance_environment = systemctl_show(["Environment"], "irqbalance.service").get(
         "Environment", ""
@@ -144,12 +155,24 @@ def main() -> int:
             f"irqbalance banned CPU environment={irqbalance_environment!r}"
         )
 
+    running_gomaxprocs = None
     try:
         pid = kubelet_pid()
         affinities = thread_affinities(pid)
     except Exception as error:
         errors.append(str(error))
         affinities = {}
+    else:
+        if args.require_running_gomaxprocs:
+            try:
+                environment = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                running_gomaxprocs = (
+                    gomaxprocs_assignment.encode("ascii") in environment
+                )
+                if not running_gomaxprocs:
+                    errors.append("running kubelet is missing GOMAXPROCS=8")
+            except OSError as error:
+                errors.append(f"could not read kubelet process environment: {error}")
 
     bad_threads = {
         thread: affinity_set
@@ -200,6 +223,8 @@ def main() -> int:
         "expected_cpus": normalize_cpus(expected),
         "selection_mode": selection_mode,
         "cpu_affinity": normalize_cpus(affinity),
+        "gomaxprocs_configured": configured_gomaxprocs,
+        "gomaxprocs_running": running_gomaxprocs,
         "expected_banned_cpu_mask": cpu_mask(expected),
         "kubelet_pid": pid if "pid" in locals() else None,
         "thread_count": len(affinities),
@@ -216,6 +241,9 @@ def main() -> int:
     else:
         print(f"Expected CPUs: {normalize_cpus(expected)}")
         print(f"CPUAffinity: {normalize_cpus(affinity)}")
+        print(f"GOMAXPROCS=8 configured: {configured_gomaxprocs}")
+        if args.require_running_gomaxprocs:
+            print(f"GOMAXPROCS=8 inherited by kubelet: {running_gomaxprocs}")
         print(f"Kubelet threads: {len(affinities)}; bad: {len(bad_threads)}")
         print(f"IRQ overlaps: {len(irq_overlaps)}; fixed/managed: {len(fixed_or_managed)}; failed: {len(failed_irqs)}")
         for error in errors:

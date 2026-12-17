@@ -1,3 +1,13 @@
+## Runtime-only kubelet CPU pinning and IRQ steering
+
+The [runtime kubelet IRQ MoP](runtime-kubelet-irq-mop/runtime-kubelet-irq-mop.md)
+and its tested helper, validator, service, and timer apply a temporary OCP 4.12
+workaround without modifying MachineConfig-managed kubelet or irqbalance
+configuration.
+
+Read the MoP before use. Prefer a `PerformanceProfile` and the Node Tuning
+Operator wherever that declarative path is operationally acceptable.
+
 ## Exporting Promotheus Data
 The following python scripts work in pair to export data from your Openshift Promotheus and then stream it to graphite.
 

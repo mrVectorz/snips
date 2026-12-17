@@ -1,0 +1,12 @@
+[Unit]
+Description=Pin kubelet and isolate IRQs on selected CPUs
+After=network-online.target kubelet.service irqbalance.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/systemctl is-active --quiet kubelet.service
+ExecStart=/usr/libexec/platform-python /var/lib/pin-kubelet-irqs/pin_kubelet_irqs.py
+
+[Install]
+WantedBy=multi-user.target
